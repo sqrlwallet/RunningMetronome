@@ -30,12 +30,14 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -45,8 +47,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -54,6 +59,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -71,8 +77,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -80,7 +88,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -92,24 +103,49 @@ import com.kevan.runningmetronome.R
 import com.kevan.runningmetronome.TapTempo
 import com.kevan.runningmetronome.audio.ClickSound
 import com.kevan.runningmetronome.paceZone
+import com.kevan.runningmetronome.ui.theme.GalaxyBlack
+import com.kevan.runningmetronome.ui.theme.NebulaIndigo
+import com.kevan.runningmetronome.ui.theme.Starlight
+import com.kevan.runningmetronome.ui.theme.StatNumber
 import com.kevan.runningmetronome.ui.theme.TempoNumber
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 private val PRESETS = listOf(150, 160, 170, 175, 180, 190)
 private val ACCENTS = listOf(0 to "Off", 2 to "2", 3 to "3", 4 to "4")
 
+// Subtle deterministic starfield coordinates (xFraction, yFraction, radiusDp, alpha).
+private val STARS = listOf(
+    floatArrayOf(0.12f, 0.06f, 1.0f, 0.35f),
+    floatArrayOf(0.28f, 0.11f, 0.8f, 0.22f),
+    floatArrayOf(0.76f, 0.05f, 1.1f, 0.38f),
+    floatArrayOf(0.89f, 0.13f, 0.9f, 0.25f),
+    floatArrayOf(0.07f, 0.21f, 0.8f, 0.20f),
+    floatArrayOf(0.93f, 0.24f, 1.2f, 0.30f),
+    floatArrayOf(0.18f, 0.34f, 0.7f, 0.18f),
+    floatArrayOf(0.84f, 0.37f, 0.8f, 0.22f),
+    floatArrayOf(0.45f, 0.03f, 0.7f, 0.20f),
+    floatArrayOf(0.62f, 0.09f, 1.0f, 0.28f),
+    floatArrayOf(0.35f, 0.42f, 0.7f, 0.14f),
+    floatArrayOf(0.68f, 0.44f, 0.8f, 0.16f),
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MetronomeScreen() {
     val context = LocalContext.current
     val settings by Metronome.settings.collectAsState()
     val state by Metronome.state.collectAsState()
     val beat by Metronome.beat.collectAsState()
+    var showAudioSheet by remember { mutableStateOf(false) }
 
     val notifPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { Metronome.play(context) } // play either way; the notification is optional
+    ) { Metronome.play(context) }
 
     fun onPlayPause() {
         if (state != PlayState.PLAYING && Build.VERSION.SDK_INT >= 33 &&
@@ -122,101 +158,122 @@ fun MetronomeScreen() {
         }
     }
 
-    Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize()) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .statusBarsPadding()
-                    .padding(horizontal = 20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Header(state)
-                Spacer(Modifier.height(8.dp))
-                TempoRow(bpm = settings.bpm, beat = beat, state = state, accentEvery = settings.accentEvery)
-                Spacer(Modifier.height(20.dp))
-                StatsRow(state = state)
-                Spacer(Modifier.height(20.dp))
-                PresetRow(bpm = settings.bpm)
-                Spacer(Modifier.height(12.dp))
-                TapTempoButton()
-                Spacer(Modifier.height(20.dp))
-                SettingsCard(
-                    sound = settings.sound,
-                    accentEvery = settings.accentEvery,
-                    volume = settings.volume,
+    Surface(color = GalaxyBlack, modifier = Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize()) {
+            GalaxyBackdrop()
+            Column(Modifier.fillMaxSize()) {
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .statusBarsPadding(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = maxHeight)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.SpaceEvenly,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            TempoRow(
+                                bpm = settings.bpm,
+                                beat = beat,
+                                state = state,
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            BeatDots(
+                                beat = beat,
+                                accentEvery = settings.accentEvery,
+                                active = state != PlayState.STOPPED,
+                            )
+                        }
+                        StatsStrip(state = state)
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            PresetRow(bpm = settings.bpm)
+                            TapTempoButton()
+                            AudioSummaryRow(
+                                sound = settings.sound,
+                                accentEvery = settings.accentEvery,
+                                volume = settings.volume,
+                                onClick = { showAudioSheet = true },
+                            )
+                        }
+                    }
+                }
+                ControlBar(
+                    state = state,
+                    onPlayPause = ::onPlayPause,
+                    onStop = { Metronome.stop(context) },
                 )
-                Spacer(Modifier.height(16.dp))
             }
-            ControlBar(
-                state = state,
-                onPlayPause = ::onPlayPause,
-                onStop = { Metronome.stop(context) },
+        }
+    }
+
+    if (showAudioSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showAudioSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            AudioSettingsSheetContent(
+                sound = settings.sound,
+                accentEvery = settings.accentEvery,
+                volume = settings.volume,
             )
         }
     }
 }
 
 @Composable
-private fun Header(state: PlayState) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 12.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            painterResource(R.drawable.ic_metronome), null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(22.dp),
-        )
-        Spacer(Modifier.width(8.dp))
-        Text("Running Metronome", style = MaterialTheme.typography.titleLarge)
-        Spacer(Modifier.weight(1f))
-        StatusPill(state)
-    }
-}
-
-@Composable
-private fun StatusPill(state: PlayState) {
+private fun GalaxyBackdrop() {
     val cs = MaterialTheme.colorScheme
-    AnimatedContent(targetState = state, label = "status") { s ->
-        val (label, color) = when (s) {
-            PlayState.PLAYING -> "LIVE" to cs.primary
-            PlayState.PAUSED -> "PAUSED" to cs.tertiary
-            PlayState.STOPPED -> "READY" to cs.onSurfaceVariant
-        }
-        Row(
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(color.copy(alpha = 0.14f))
-                .padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.size(7.dp).background(color, CircleShape))
-            Spacer(Modifier.width(6.dp))
-            Text(label, style = MaterialTheme.typography.labelMedium, color = color)
+    Canvas(Modifier.fillMaxSize()) {
+        // Subtle cosmic nebula glow centered behind the cadence dial.
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    NebulaIndigo.copy(alpha = 0.55f),
+                    cs.primary.copy(alpha = 0.08f),
+                    Color.Transparent,
+                ),
+                center = Offset(size.width * 0.5f, size.height * 0.25f),
+                radius = size.width * 0.72f,
+            ),
+            radius = size.width * 0.72f,
+            center = Offset(size.width * 0.5f, size.height * 0.25f),
+        )
+        for (star in STARS) {
+            drawCircle(
+                color = Starlight.copy(alpha = star[3]),
+                radius = star[2].dp.toPx(),
+                center = Offset(size.width * star[0], size.height * star[1]),
+            )
         }
     }
 }
 
 @Composable
-private fun TempoRow(bpm: Int, beat: Beat?, state: PlayState, accentEvery: Int) {
+private fun TempoRow(bpm: Int, beat: Beat?, state: PlayState) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         RepeatButton(R.drawable.ic_remove, "Slower") { Metronome.adjustBpm(-1) }
-        TempoDial(bpm, beat, state, accentEvery, Modifier.weight(1f))
+        TempoDial(bpm, beat, state, Modifier.weight(1f))
         RepeatButton(R.drawable.ic_add, "Faster") { Metronome.adjustBpm(+1) }
     }
 }
 
 /** Circular readout: pulses on every beat, drag up/down to change the tempo. */
 @Composable
-private fun TempoDial(bpm: Int, beat: Beat?, state: PlayState, accentEvery: Int, modifier: Modifier) {
+private fun TempoDial(bpm: Int, beat: Beat?, state: PlayState, modifier: Modifier) {
     val cs = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
     val playing = state == PlayState.PLAYING
@@ -230,27 +287,32 @@ private fun TempoDial(bpm: Int, beat: Beat?, state: PlayState, accentEvery: Int,
     }
     val p = if (playing) pulse.value else 0f
     val flash = if (beat?.accent == true) cs.tertiary else cs.primary
-    val ringColor by animateColorAsState(
-        if (state == PlayState.STOPPED) cs.surfaceContainerHighest else cs.primary.copy(alpha = 0.35f),
+    val baseRingColor by animateColorAsState(
+        if (state == PlayState.STOPPED) Color(0xFF1E2230) else cs.primary.copy(alpha = 0.35f),
         label = "ring",
     )
     var dragAcc by remember { mutableFloatStateOf(0f) }
 
+    val bpmFraction = ((bpm - Metronome.MIN_BPM).toFloat() / (Metronome.MAX_BPM - Metronome.MIN_BPM))
+        .coerceIn(0f, 1f)
+
     Box(
         modifier = modifier
-            .padding(horizontal = 8.dp)
-            .size(250.dp)
+            .padding(horizontal = 4.dp)
+            .size(268.dp)
             .pointerInput(Unit) {
                 detectVerticalDragGestures(onDragEnd = { dragAcc = 0f }) { change, dy ->
                     change.consume()
                     dragAcc -= dy
                     val step = 10.dp.toPx()
                     while (dragAcc >= step) {
-                        dragAcc -= step; Metronome.adjustBpm(+1)
+                        dragAcc -= step
+                        Metronome.adjustBpm(+1)
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     }
                     while (dragAcc <= -step) {
-                        dragAcc += step; Metronome.adjustBpm(-1)
+                        dragAcc += step
+                        Metronome.adjustBpm(-1)
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     }
                 }
@@ -258,32 +320,77 @@ private fun TempoDial(bpm: Int, beat: Beat?, state: PlayState, accentEvery: Int,
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.fillMaxSize()) {
-            val stroke = 10.dp.toPx()
-            val r = size.minDimension / 2 - stroke - 14.dp.toPx()
-            // Expanding ripple on each beat.
-            if (p > 0f) {
-                drawCircle(
-                    color = flash.copy(alpha = 0.35f * p),
-                    radius = r + stroke / 2 + (1f - p) * 14.dp.toPx(),
-                    style = Stroke(width = 3.dp.toPx() * p + 1f),
+            val tickOuter = size.minDimension / 2 - 2.dp.toPx()
+            val r = tickOuter - 15.dp.toPx()
+            val cx = size.width / 2
+            val cy = size.height / 2
+
+            // Fine orbital tick marks along the 270-degree sweep.
+            val tickCount = 48
+            val activeTicks = (bpmFraction * tickCount).roundToInt()
+            for (i in 0..tickCount) {
+                val angleDeg = 135f + (270f * i / tickCount)
+                val rad = angleDeg * (PI / 180.0)
+                val isMajor = i % 8 == 0
+                val len = if (isMajor) 5.5.dp.toPx() else 2.5.dp.toPx()
+                val startR = tickOuter - len
+                val cosA = cos(rad).toFloat()
+                val sinA = sin(rad).toFloat()
+                val tickColor = if (i <= activeTicks) {
+                    cs.primary.copy(alpha = if (isMajor) 0.9f else 0.45f)
+                } else {
+                    Starlight.copy(alpha = if (isMajor) 0.20f else 0.08f)
+                }
+                drawLine(
+                    color = tickColor,
+                    start = Offset(cx + startR * cosA, cy + startR * sinA),
+                    end = Offset(cx + tickOuter * cosA, cy + tickOuter * sinA),
+                    strokeWidth = if (isMajor) 1.5.dp.toPx() else 1.dp.toPx(),
+                    cap = StrokeCap.Round,
                 )
             }
-            // Face.
+
+            // Expanding cosmic ripple on each beat.
+            if (p > 0f) {
+                drawCircle(
+                    color = flash.copy(alpha = 0.40f * p),
+                    radius = r + (1f - p) * 14.dp.toPx(),
+                    style = Stroke(width = 2.dp.toPx() * p + 0.5f),
+                )
+            }
+
+            // Deep obsidian glass dial face with subtle beat illumination.
             drawCircle(
                 brush = Brush.radialGradient(
-                    listOf(lerp(cs.surfaceContainerHigh, flash, 0.18f * p), cs.surfaceContainerLow),
-                    center = Offset(size.width / 2, size.height * 0.4f),
-                    radius = r * 1.3f,
+                    colors = listOf(
+                        lerp(Color(0xFF0C0E15), flash, 0.22f * p),
+                        Color(0xFF05060A),
+                    ),
+                    center = Offset(cx, size.height * 0.32f),
+                    radius = r * 1.25f,
                 ),
                 radius = r,
             )
-            // Ring.
+
+            // Subtle base orbital ring.
             drawCircle(
-                color = lerp(ringColor, flash, p),
+                color = lerp(baseRingColor, flash, p * 0.85f),
                 radius = r,
-                style = Stroke(width = stroke),
+                style = Stroke(width = 2.5.dp.toPx()),
+            )
+
+            // Luminous cadence arc showing current BPM position.
+            drawArc(
+                color = lerp(cs.primary, flash, p),
+                startAngle = 135f,
+                sweepAngle = 270f * bpmFraction,
+                useCenter = false,
+                topLeft = Offset(cx - r, cy - r),
+                size = Size(r * 2, r * 2),
+                style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round),
             )
         }
+
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             AnimatedContent(
                 targetState = bpm,
@@ -299,51 +406,53 @@ private fun TempoDial(bpm: Int, beat: Beat?, state: PlayState, accentEvery: Int,
                     "$value",
                     style = TempoNumber,
                     color = cs.onSurface,
-                    modifier = Modifier.scale(1f + 0.04f * p),
+                    modifier = Modifier.scale(1f + 0.03f * p),
                 )
             }
+            Spacer(Modifier.height(2.dp))
             Text(
-                "STEPS / MIN",
+                text = buildAnnotatedString {
+                    withStyle(SpanStyle(color = cs.onSurfaceVariant)) {
+                        append("SPM  ·  ")
+                    }
+                    withStyle(SpanStyle(color = cs.primary, fontWeight = FontWeight.SemiBold)) {
+                        append(paceZone(bpm).uppercase())
+                    }
+                },
                 style = MaterialTheme.typography.labelMedium,
-                color = cs.onSurfaceVariant,
             )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                paceZone(bpm),
-                style = MaterialTheme.typography.titleMedium,
-                color = cs.primary,
-            )
-            Spacer(Modifier.height(8.dp))
-            BeatIndicator(beat = beat, accentEvery = accentEvery, active = state != PlayState.STOPPED)
         }
     }
 }
 
-/** Shows where you are in the accent pattern, or alternates L/R feet when there's no accent. */
+/** Minimal orbital beat dots below the dial. */
 @Composable
-private fun BeatIndicator(beat: Beat?, accentEvery: Int, active: Boolean) {
+private fun BeatDots(beat: Beat?, accentEvery: Int, active: Boolean) {
     val cs = MaterialTheme.colorScheme
     val idx = beat?.index ?: -1L
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (accentEvery > 1) {
-            for (i in 0 until accentEvery) {
-                val on = active && idx >= 0 && (idx % accentEvery).toInt() == i
-                val color = when {
-                    on && i == 0 -> cs.tertiary
+    val count = if (accentEvery > 1) accentEvery else 2
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (i in 0 until count) {
+            val on = active && idx >= 0 && (idx % count).toInt() == i
+            val isAccentDot = accentEvery > 1 && i == 0
+            val color by animateColorAsState(
+                when {
+                    on && isAccentDot -> cs.tertiary
                     on -> cs.primary
-                    else -> cs.outline
-                }
-                Box(Modifier.size(if (i == 0) 11.dp else 9.dp).background(color, CircleShape))
-            }
-        } else {
-            listOf("L", "R").forEachIndexed { i, foot ->
-                val on = active && idx >= 0 && (idx % 2).toInt() == i
-                Text(
-                    foot,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (on) cs.primary else cs.outline,
-                )
-            }
+                    else -> Color(0xFF262A36)
+                },
+                animationSpec = tween(90),
+                label = "beatDot",
+            )
+            Box(
+                modifier = Modifier
+                    .size(if (isAccentDot) 9.dp else 7.dp)
+                    .clip(CircleShape)
+                    .background(color),
+            )
         }
     }
 }
@@ -351,20 +460,25 @@ private fun BeatIndicator(beat: Beat?, accentEvery: Int, active: Boolean) {
 /** Round button that steps once on tap and keeps stepping while held. */
 @Composable
 private fun RepeatButton(icon: Int, description: String, onStep: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
     val step by rememberUpdatedState(onStep)
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     var pressed by remember { mutableStateOf(false) }
     val bg by animateColorAsState(
-        if (pressed) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
-        else MaterialTheme.colorScheme.surfaceContainerHigh,
+        if (pressed) cs.primary.copy(alpha = 0.18f) else cs.surfaceContainerLow,
         label = "repeatBg",
+    )
+    val border by animateColorAsState(
+        if (pressed) cs.primary.copy(alpha = 0.6f) else cs.outline,
+        label = "repeatBorder",
     )
     Box(
         modifier = Modifier
-            .size(52.dp)
+            .size(46.dp)
             .clip(CircleShape)
             .background(bg)
+            .border(1.dp, border, CircleShape)
             .pointerInput(Unit) {
                 detectTapGestures(onPress = {
                     pressed = true
@@ -384,12 +498,13 @@ private fun RepeatButton(icon: Int, description: String, onStep: () -> Unit) {
             },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(painterResource(icon), description, tint = MaterialTheme.colorScheme.onSurface)
+        Icon(painterResource(icon), description, tint = cs.onSurface, modifier = Modifier.size(20.dp))
     }
 }
 
 @Composable
-private fun StatsRow(state: PlayState) {
+private fun StatsStrip(state: PlayState) {
+    val cs = MaterialTheme.colorScheme
     var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     LaunchedEffect(state) {
         while (true) {
@@ -403,49 +518,62 @@ private fun StatsRow(state: PlayState) {
     else "%d:%02d".format(secs / 60, secs % 60)
     val steps = beat?.let { it.index + 1 } ?: 0L
 
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        StatCard("TIME", time, Modifier.weight(1f))
-        StatCard("STEPS", "%,d".format(steps), Modifier.weight(1f))
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(cs.surfaceContainerLowest)
+            .border(1.dp, cs.outlineVariant, RoundedCornerShape(20.dp))
+            .padding(vertical = 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        StatColumn("TIME", time, Modifier.weight(1f))
+        Box(
+            modifier = Modifier
+                .width(1.dp)
+                .height(32.dp)
+                .background(cs.outlineVariant),
+        )
+        StatColumn("STEPS", "%,d".format(steps), Modifier.weight(1f))
     }
 }
 
 @Composable
-private fun StatCard(label: String, value: String, modifier: Modifier) {
+private fun StatColumn(label: String, value: String, modifier: Modifier) {
     Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(20.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .padding(horizontal = 18.dp, vertical = 14.dp),
+        modifier = modifier.padding(horizontal = 20.dp),
+        horizontalAlignment = Alignment.Start,
     ) {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(2.dp))
         Text(
-            value,
-            fontSize = 28.sp,
-            fontWeight = FontWeight.Bold,
-            style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"),
-            color = MaterialTheme.colorScheme.onSurface,
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 10.sp,
         )
+        Spacer(Modifier.height(3.dp))
+        Text(value, style = StatNumber, color = MaterialTheme.colorScheme.onSurface)
     }
 }
 
 @Composable
 private fun PresetRow(bpm: Int) {
     val haptic = LocalHapticFeedback.current
+    val cs = MaterialTheme.colorScheme
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         PRESETS.forEach { p ->
             val selected = bpm == p
-            val cs = MaterialTheme.colorScheme
-            val bg by animateColorAsState(if (selected) cs.primary else cs.surfaceContainerHigh, label = "chip")
+            val bg by animateColorAsState(if (selected) cs.primary else cs.surfaceContainerLowest, label = "chip")
             val fg by animateColorAsState(if (selected) cs.onPrimary else cs.onSurface, label = "chipFg")
+            val border by animateColorAsState(if (selected) cs.primary else cs.outlineVariant, label = "chipBorder")
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .clip(CircleShape)
                     .background(bg)
+                    .border(1.dp, border, CircleShape)
                     .clickable {
                         Metronome.setBpm(p)
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -477,12 +605,11 @@ private fun TapTempoButton() {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(56.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(lerp(cs.surfaceContainerHigh, cs.primary.copy(alpha = 0.3f), flash.value))
-            .border(1.dp, cs.outlineVariant, RoundedCornerShape(18.dp))
+            .height(52.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(lerp(cs.surfaceContainerLowest, cs.primary.copy(alpha = 0.20f), flash.value))
+            .border(1.dp, lerp(cs.outlineVariant, cs.primary, flash.value), RoundedCornerShape(16.dp))
             .pointerInput(Unit) {
-                // React on press (not release) so taps line up with your feet.
                 detectTapGestures(onPress = {
                     val now = SystemClock.elapsedRealtime()
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -494,7 +621,7 @@ private fun TapTempoButton() {
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(painterResource(R.drawable.ic_touch), null, tint = cs.primary, modifier = Modifier.size(20.dp))
+        Icon(painterResource(R.drawable.ic_touch), null, tint = cs.primary, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(10.dp))
         Text(
             when (tapped) {
@@ -509,24 +636,63 @@ private fun TapTempoButton() {
 }
 
 @Composable
-private fun SettingsCard(sound: ClickSound, accentEvery: Int, volume: Float) {
+private fun AudioSummaryRow(
+    sound: ClickSound,
+    accentEvery: Int,
+    volume: Float,
+    onClick: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val accentSummary = if (accentEvery > 1) "Accent ${accentEvery}x" else "No accent"
+    val volSummary = "${(volume * 100).roundToInt()}%"
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(cs.surfaceContainerLowest)
+            .border(1.dp, cs.outlineVariant, RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            painterResource(R.drawable.ic_tune),
+            contentDescription = "Sound & beat settings",
+            tint = cs.primary,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(12.dp))
+        Text("Sound & beat", style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
+        Spacer(Modifier.weight(1f))
+        Text(
+            "${sound.label} · $accentSummary · $volSummary",
+            style = MaterialTheme.typography.bodyMedium,
+            color = cs.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun AudioSettingsSheetContent(sound: ClickSound, accentEvery: Int, volume: Float) {
     val cs = MaterialTheme.colorScheme
     val segColors = SegmentedButtonDefaults.colors(
         activeContainerColor = cs.primary,
         activeContentColor = cs.onPrimary,
         activeBorderColor = cs.primary,
-        inactiveContainerColor = Color.Transparent,
+        inactiveContainerColor = cs.surfaceContainerLowest,
         inactiveContentColor = cs.onSurface,
-        inactiveBorderColor = cs.outline,
+        inactiveBorderColor = cs.outlineVariant,
     )
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
-            .background(cs.surfaceContainerHigh)
-            .padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+            .navigationBarsPadding()
+            .padding(horizontal = 24.dp)
+            .padding(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
+        Text("Sound & beat", style = MaterialTheme.typography.titleLarge, color = cs.onSurface)
+        HorizontalDivider(color = cs.outlineVariant)
         Setting("SOUND") {
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                 ClickSound.entries.forEachIndexed { i, s ->
@@ -566,7 +732,7 @@ private fun SettingsCard(sound: ClickSound, accentEvery: Int, volume: Float) {
                         if (Metronome.state.value != PlayState.PLAYING) Metronome.preview(sound)
                     },
                     modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-                    colors = SliderDefaults.colors(inactiveTrackColor = cs.surfaceContainerHighest),
+                    colors = SliderDefaults.colors(inactiveTrackColor = cs.surfaceContainerHigh),
                 )
                 Icon(painterResource(R.drawable.ic_volume_up), null, tint = cs.onSurfaceVariant)
             }
@@ -589,7 +755,6 @@ private fun ControlBar(state: PlayState, onPlayPause: () -> Unit, onStop: () -> 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(cs.background)
             .navigationBarsPadding()
             .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -600,25 +765,35 @@ private fun ControlBar(state: PlayState, onPlayPause: () -> Unit, onStop: () -> 
             exit = fadeOut() + shrinkHorizontally() + scaleOut(),
         ) {
             Row {
-                RoundAction(R.drawable.ic_stop, "End run", 64.dp, cs.surfaceContainerHigh, cs.onSurface, onStop)
+                RoundAction(
+                    icon = R.drawable.ic_stop,
+                    description = "End run",
+                    size = 58.dp,
+                    bg = cs.surfaceContainerLow,
+                    fg = cs.onSurface,
+                    border = cs.outline,
+                    onClick = onStop,
+                )
                 Spacer(Modifier.width(12.dp))
             }
         }
-        val bg by animateColorAsState(if (playing) cs.surfaceContainerHighest else cs.primary, label = "playBg")
+        val bg by animateColorAsState(if (playing) cs.surfaceContainerLow else cs.primary, label = "playBg")
         val fg by animateColorAsState(if (playing) cs.onSurface else cs.onPrimary, label = "playFg")
+        val border by animateColorAsState(if (playing) cs.outline else cs.primary, label = "playBorder")
         Row(
             modifier = Modifier
                 .weight(1f)
-                .height(64.dp)
+                .height(58.dp)
                 .clip(CircleShape)
                 .background(bg)
+                .border(1.dp, border, CircleShape)
                 .clickable(onClick = onPlayPause),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
                 painterResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play),
-                null, tint = fg, modifier = Modifier.size(28.dp),
+                null, tint = fg, modifier = Modifier.size(24.dp),
             )
             Spacer(Modifier.width(10.dp))
             Text(
@@ -627,23 +802,31 @@ private fun ControlBar(state: PlayState, onPlayPause: () -> Unit, onStop: () -> 
                     PlayState.PAUSED -> "Resume"
                     PlayState.STOPPED -> "Start run"
                 },
-                fontSize = 20.sp, fontWeight = FontWeight.Bold, color = fg,
+                fontSize = 18.sp, fontWeight = FontWeight.Bold, color = fg,
             )
         }
     }
 }
 
 @Composable
-private fun RoundAction(icon: Int, description: String, size: Dp, bg: Color, fg: Color, onClick: () -> Unit) {
+private fun RoundAction(
+    icon: Int,
+    description: String,
+    size: Dp,
+    bg: Color,
+    fg: Color,
+    border: Color,
+    onClick: () -> Unit,
+) {
     Box(
         modifier = Modifier
             .size(size)
             .clip(CircleShape)
             .background(bg)
+            .border(1.dp, border, CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(painterResource(icon), description, tint = fg)
     }
 }
-
