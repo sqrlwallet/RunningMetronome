@@ -52,6 +52,10 @@ then run `./gradlew assembleRelease`. If that file is missing, release builds ar
 | `Metronome.kt` | Shared state: settings, play state, session time and steps |
 | `ui/MetronomeScreen.kt` | Jetpack Compose UI |
 
+## Privacy
+
+The app collects no data. See [PRIVACY.md](PRIVACY.md).
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
