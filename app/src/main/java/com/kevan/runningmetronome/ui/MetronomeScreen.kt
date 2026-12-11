@@ -23,6 +23,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -85,6 +86,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -96,7 +98,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.health.connect.client.PermissionController
 import com.kevan.runningmetronome.Beat
+import com.kevan.runningmetronome.HealthConnectStatus
+import com.kevan.runningmetronome.HealthConnectSteps
+import com.kevan.runningmetronome.HealthStepsState
 import com.kevan.runningmetronome.Metronome
 import com.kevan.runningmetronome.PlayState
 import com.kevan.runningmetronome.R
@@ -104,7 +110,6 @@ import com.kevan.runningmetronome.TapTempo
 import com.kevan.runningmetronome.audio.ClickSound
 import com.kevan.runningmetronome.paceZone
 import com.kevan.runningmetronome.ui.theme.GalaxyBlack
-import com.kevan.runningmetronome.ui.theme.NebulaIndigo
 import com.kevan.runningmetronome.ui.theme.Starlight
 import com.kevan.runningmetronome.ui.theme.StatNumber
 import com.kevan.runningmetronome.ui.theme.TempoNumber
@@ -118,34 +123,34 @@ import kotlin.math.sin
 private val PRESETS = listOf(150, 160, 170, 175, 180, 190)
 private val ACCENTS = listOf(0 to "Off", 2 to "2", 3 to "3", 4 to "4")
 
-// Subtle deterministic starfield coordinates (xFraction, yFraction, radiusDp, alpha).
-private val STARS = listOf(
-    floatArrayOf(0.12f, 0.06f, 1.0f, 0.35f),
-    floatArrayOf(0.28f, 0.11f, 0.8f, 0.22f),
-    floatArrayOf(0.76f, 0.05f, 1.1f, 0.38f),
-    floatArrayOf(0.89f, 0.13f, 0.9f, 0.25f),
-    floatArrayOf(0.07f, 0.21f, 0.8f, 0.20f),
-    floatArrayOf(0.93f, 0.24f, 1.2f, 0.30f),
-    floatArrayOf(0.18f, 0.34f, 0.7f, 0.18f),
-    floatArrayOf(0.84f, 0.37f, 0.8f, 0.22f),
-    floatArrayOf(0.45f, 0.03f, 0.7f, 0.20f),
-    floatArrayOf(0.62f, 0.09f, 1.0f, 0.28f),
-    floatArrayOf(0.35f, 0.42f, 0.7f, 0.14f),
-    floatArrayOf(0.68f, 0.44f, 0.8f, 0.16f),
-)
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MetronomeScreen() {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val settings by Metronome.settings.collectAsState()
     val state by Metronome.state.collectAsState()
     val beat by Metronome.beat.collectAsState()
+    val healthState by HealthConnectSteps.state.collectAsState()
     var showAudioSheet by remember { mutableStateOf(false) }
 
     val notifPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { Metronome.play(context) }
+
+    val healthPermission = rememberLauncherForActivityResult(
+        PermissionController.createRequestPermissionResultContract()
+    ) {
+        scope.launch { HealthConnectSteps.refresh(context, Metronome.elapsedMs()) }
+    }
+
+    LaunchedEffect(state) {
+        HealthConnectSteps.refresh(context, Metronome.elapsedMs())
+        while (state == PlayState.PLAYING) {
+            delay(3000)
+            HealthConnectSteps.refresh(context, Metronome.elapsedMs())
+        }
+    }
 
     fun onPlayPause() {
         if (state != PlayState.PLAYING && Build.VERSION.SDK_INT >= 33 &&
@@ -155,6 +160,16 @@ fun MetronomeScreen() {
             notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
             Metronome.togglePlayPause(context)
+        }
+    }
+
+    fun onConnectHealth() {
+        when (healthState.status) {
+            HealthConnectStatus.AVAILABLE -> healthPermission.launch(HealthConnectSteps.PERMISSIONS)
+            HealthConnectStatus.UPDATE_REQUIRED -> {
+                runCatching { context.startActivity(HealthConnectSteps.installOrUpdateIntent()) }
+            }
+            HealthConnectStatus.UNAVAILABLE -> Unit
         }
     }
 
@@ -190,10 +205,10 @@ fun MetronomeScreen() {
                                 active = state != PlayState.STOPPED,
                             )
                         }
-                        StatsStrip(state = state)
+                        StatsStrip(state = state, healthState = healthState)
                         Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             PresetRow(bpm = settings.bpm)
                             TapTempoButton()
@@ -203,6 +218,12 @@ fun MetronomeScreen() {
                                 volume = settings.volume,
                                 onClick = { showAudioSheet = true },
                             )
+                            if (!healthState.hasPermission && healthState.status != HealthConnectStatus.UNAVAILABLE) {
+                                HealthConnectBanner(
+                                    needsUpdate = healthState.status == HealthConnectStatus.UPDATE_REQUIRED,
+                                    onClick = ::onConnectHealth,
+                                )
+                            }
                         }
                     }
                 }
@@ -232,29 +253,25 @@ fun MetronomeScreen() {
 
 @Composable
 private fun GalaxyBackdrop() {
-    val cs = MaterialTheme.colorScheme
-    Canvas(Modifier.fillMaxSize()) {
-        // Subtle cosmic nebula glow centered behind the cadence dial.
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    NebulaIndigo.copy(alpha = 0.55f),
-                    cs.primary.copy(alpha = 0.08f),
-                    Color.Transparent,
-                ),
-                center = Offset(size.width * 0.5f, size.height * 0.25f),
-                radius = size.width * 0.72f,
-            ),
-            radius = size.width * 0.72f,
-            center = Offset(size.width * 0.5f, size.height * 0.25f),
+    Box(Modifier.fillMaxSize()) {
+        Image(
+            painter = painterResource(R.drawable.bg_galaxy_nebula),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
         )
-        for (star in STARS) {
-            drawCircle(
-                color = Starlight.copy(alpha = star[3]),
-                radius = star[2].dp.toPx(),
-                center = Offset(size.width * star[0], size.height * star[1]),
-            )
-        }
+        // Seamless vignette into pure OLED black at bottom for the control bar.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to Color.Transparent,
+                        0.65f to Color.Transparent,
+                        1.0f to GalaxyBlack,
+                    )
+                ),
+        )
     }
 }
 
@@ -299,7 +316,7 @@ private fun TempoDial(bpm: Int, beat: Beat?, state: PlayState, modifier: Modifie
     Box(
         modifier = modifier
             .padding(horizontal = 4.dp)
-            .size(268.dp)
+            .size(264.dp)
             .pointerInput(Unit) {
                 detectVerticalDragGestures(onDragEnd = { dragAcc = 0f }) { change, dy ->
                     change.consume()
@@ -325,7 +342,6 @@ private fun TempoDial(bpm: Int, beat: Beat?, state: PlayState, modifier: Modifie
             val cx = size.width / 2
             val cy = size.height / 2
 
-            // Fine orbital tick marks along the 270-degree sweep.
             val tickCount = 48
             val activeTicks = (bpmFraction * tickCount).roundToInt()
             for (i in 0..tickCount) {
@@ -350,7 +366,6 @@ private fun TempoDial(bpm: Int, beat: Beat?, state: PlayState, modifier: Modifie
                 )
             }
 
-            // Expanding cosmic ripple on each beat.
             if (p > 0f) {
                 drawCircle(
                     color = flash.copy(alpha = 0.40f * p),
@@ -359,7 +374,6 @@ private fun TempoDial(bpm: Int, beat: Beat?, state: PlayState, modifier: Modifie
                 )
             }
 
-            // Deep obsidian glass dial face with subtle beat illumination.
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
@@ -372,14 +386,12 @@ private fun TempoDial(bpm: Int, beat: Beat?, state: PlayState, modifier: Modifie
                 radius = r,
             )
 
-            // Subtle base orbital ring.
             drawCircle(
                 color = lerp(baseRingColor, flash, p * 0.85f),
                 radius = r,
                 style = Stroke(width = 2.5.dp.toPx()),
             )
 
-            // Luminous cadence arc showing current BPM position.
             drawArc(
                 color = lerp(cs.primary, flash, p),
                 startAngle = 135f,
@@ -503,7 +515,7 @@ private fun RepeatButton(icon: Int, description: String, onStep: () -> Unit) {
 }
 
 @Composable
-private fun StatsStrip(state: PlayState) {
+private fun StatsStrip(state: PlayState, healthState: HealthStepsState) {
     val cs = MaterialTheme.colorScheme
     var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     LaunchedEffect(state) {
@@ -516,7 +528,19 @@ private fun StatsStrip(state: PlayState) {
     val secs = Metronome.elapsedMs(now) / 1000
     val time = if (secs >= 3600) "%d:%02d:%02d".format(secs / 3600, secs / 60 % 60, secs % 60)
     else "%d:%02d".format(secs / 60, secs % 60)
-    val steps = beat?.let { it.index + 1 } ?: 0L
+
+    val beatSteps = beat?.let { it.index + 1 } ?: 0L
+    val showHealth = healthState.hasPermission
+    val stepsValue = if (showHealth) {
+        if (state == PlayState.STOPPED) healthState.todaySteps else healthState.sessionSteps
+    } else {
+        beatSteps
+    }
+    val stepsLabel = when {
+        showHealth && state == PlayState.STOPPED -> "TODAY"
+        showHealth -> "STEPS"
+        else -> "STEPS"
+    }
 
     Row(
         modifier = Modifier
@@ -524,24 +548,27 @@ private fun StatsStrip(state: PlayState) {
             .clip(RoundedCornerShape(20.dp))
             .background(cs.surfaceContainerLowest)
             .border(1.dp, cs.outlineVariant, RoundedCornerShape(20.dp))
-            .padding(vertical = 18.dp),
+            .padding(vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         StatColumn("TIME", time, Modifier.weight(1f))
-        Box(
-            modifier = Modifier
-                .width(1.dp)
-                .height(32.dp)
-                .background(cs.outlineVariant),
-        )
-        StatColumn("STEPS", "%,d".format(steps), Modifier.weight(1f))
+        Box(Modifier.width(1.dp).height(32.dp).background(cs.outlineVariant))
+        StatColumn(stepsLabel, "%,d".format(stepsValue), Modifier.weight(1f))
+        if (showHealth) {
+            Box(Modifier.width(1.dp).height(32.dp).background(cs.outlineVariant))
+            StatColumn(
+                "ACTUAL SPM",
+                healthState.actualCadenceSpm?.toString() ?: "—",
+                Modifier.weight(1f),
+            )
+        }
     }
 }
 
 @Composable
 private fun StatColumn(label: String, value: String, modifier: Modifier) {
     Column(
-        modifier = modifier.padding(horizontal = 20.dp),
+        modifier = modifier.padding(horizontal = 16.dp),
         horizontalAlignment = Alignment.Start,
     ) {
         Text(
@@ -605,7 +632,7 @@ private fun TapTempoButton() {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .height(50.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(lerp(cs.surfaceContainerLowest, cs.primary.copy(alpha = 0.20f), flash.value))
             .border(1.dp, lerp(cs.outlineVariant, cs.primary, flash.value), RoundedCornerShape(16.dp))
@@ -652,7 +679,7 @@ private fun AudioSummaryRow(
             .background(cs.surfaceContainerLowest)
             .border(1.dp, cs.outlineVariant, RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
@@ -668,6 +695,40 @@ private fun AudioSummaryRow(
             "${sound.label} · $accentSummary · $volSummary",
             style = MaterialTheme.typography.bodyMedium,
             color = cs.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun HealthConnectBanner(needsUpdate: Boolean, onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(cs.primary.copy(alpha = 0.08f))
+            .border(1.dp, cs.primary.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            painterResource(R.drawable.ic_health),
+            contentDescription = null,
+            tint = cs.primary,
+            modifier = Modifier.size(16.dp),
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            if (needsUpdate) "Install Health Connect" else "Connect Health Connect",
+            style = MaterialTheme.typography.labelLarge,
+            color = cs.onSurface,
+        )
+        Spacer(Modifier.weight(1f))
+        Text(
+            "Actual steps & SPM",
+            style = MaterialTheme.typography.bodySmall,
+            color = cs.primary,
         )
     }
 }

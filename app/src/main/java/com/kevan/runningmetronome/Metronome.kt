@@ -140,6 +140,7 @@ object Metronome {
             accumulatedMs = 0L
             stepBase = 0L
             _beat.value = null
+            HealthConnectSteps.onRunStarted()
         } else {
             stepBase = steps
         }
@@ -168,6 +169,7 @@ object Metronome {
         stepBase = 0L
         _beat.value = null
         _state.value = PlayState.STOPPED
+        HealthConnectSteps.onRunStopped()
     }
 
     private fun ClickEngine.apply(s: MetronomeSettings) {
