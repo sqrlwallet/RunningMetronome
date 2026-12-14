@@ -1,6 +1,6 @@
 # Privacy Policy — Running Metronome
 
-_Last updated: 10 December 2026_
+_Last updated: 14 December 2026_
 
 Running Metronome does not collect, store, share or sell any personal data.
 
@@ -11,7 +11,9 @@ Running Metronome does not collect, store, share or sell any personal data.
   - *Notifications*: to show the playback controls while the metronome runs.
   - *Foreground service / media playback* and *wake lock*: to keep the metronome playing with the screen off.
 
-  None of these give the app access to personal information.
+  - *Health Connect – read steps* (optional): if you turn on step tracking and grant access, the app reads your step count from Health Connect during a run to show your steps and actual cadence. Step data is read only while you use the feature, is shown on screen and is never saved, shared or sent anywhere — the app has no internet access. The app never writes to Health Connect. You can revoke access at any time in Health Connect settings.
+
+  Apart from the optional Health Connect access, none of these give the app access to personal information.
 
 If this policy changes, the updated version will be posted here.
 
