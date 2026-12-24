@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Icon
+import android.os.Build
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
@@ -21,7 +22,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
@@ -35,6 +38,7 @@ class MetronomeService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var session: MediaSession? = null
     private var inForeground = false
+    private var lastStartId = 0
     private val art: Bitmap by lazy { renderAppIcon() }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -63,17 +67,23 @@ class MetronomeService : Service() {
             s.launch {
                 combine(Metronome.settings, Metronome.state) { st, ps -> st.bpm to ps }
                     .distinctUntilChanged()
+                    // Holding - / + changes the tempo faster than Android accepts notification
+                    // updates; excess ones are dropped, possibly the last. Conflating and then
+                    // pausing caps the rate and always posts the latest value.
+                    .conflate()
                     .collect { (bpm, ps) ->
                         updateSession(bpm, ps)
                         if (inForeground && ps != PlayState.STOPPED) {
                             nm.notify(NOTIFICATION_ID, buildNotification(bpm, ps))
                         }
+                        delay(MIN_UPDATE_INTERVAL_MS)
                     }
             }
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
         when (intent?.action) {
             ACTION_PLAY -> play()
             ACTION_PAUSE -> pause()
@@ -83,7 +93,7 @@ class MetronomeService : Service() {
             ACTION_SLOWER -> Metronome.adjustBpm(-5)
         }
         // A command that arrives while nothing is playing (e.g. a stale notification button).
-        if (!inForeground && intent?.action != ACTION_PLAY) stopSelf()
+        if (!inForeground && intent?.action != ACTION_PLAY) stopSelf(startId)
         return START_NOT_STICKY
     }
 
@@ -108,7 +118,9 @@ class MetronomeService : Service() {
         releaseWakeLock()
         if (inForeground) stopForeground(STOP_FOREGROUND_REMOVE)
         inForeground = false
-        stopSelf()
+        // Not a bare stopSelf(): that would also cancel a Play that is already queued behind
+        // this Stop, and a dropped startForegroundService() call crashes the app.
+        stopSelf(lastStartId)
     }
 
     private fun goForeground() {
@@ -213,7 +225,11 @@ class MetronomeService : Service() {
             .setOnlyAlertOnce(true)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setCategory(Notification.CATEGORY_TRANSPORT)
-            .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            .apply {
+                if (Build.VERSION.SDK_INT >= 31) {
+                    setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+                }
+            }
             .addAction(action(R.drawable.ic_remove, "Slower", ACTION_SLOWER, 1))
             .addAction(
                 if (playing) action(R.drawable.ic_pause, "Pause", ACTION_PAUSE, 2)
@@ -240,6 +256,7 @@ class MetronomeService : Service() {
     companion object {
         private const val CHANNEL_ID = "metronome"
         private const val NOTIFICATION_ID = 1
+        private const val MIN_UPDATE_INTERVAL_MS = 250L
         const val ACTION_PLAY = "com.kevan.runningmetronome.PLAY"
         const val ACTION_PAUSE = "com.kevan.runningmetronome.PAUSE"
         const val ACTION_TOGGLE = "com.kevan.runningmetronome.TOGGLE"

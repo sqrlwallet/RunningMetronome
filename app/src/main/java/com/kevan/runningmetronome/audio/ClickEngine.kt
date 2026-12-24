@@ -6,6 +6,8 @@ import android.media.AudioTrack
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import android.os.SystemClock
+import android.util.Log
 
 /**
  * Sample-accurate metronome: clicks are mixed into a continuous PCM stream, so tempo is
@@ -42,8 +44,23 @@ class ClickEngine(
 
     private fun loop() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+        val sounds = ClickSounds(SAMPLE_RATE)
+        var beatIndex = 0L
+        // If the track dies (audio server restart, failed routing change) build a new one
+        // instead of spinning on write errors or crashing.
+        while (running) {
+            try {
+                beatIndex = stream(sounds, beatIndex)
+            } catch (e: RuntimeException) {
+                Log.w("ClickEngine", "Audio output failed", e)
+            }
+            if (running) SystemClock.sleep(RETRY_MS)
+        }
+    }
+
+    /** Plays until [stop] or a write error. Returns the index of the next beat. */
+    private fun stream(sounds: ClickSounds, firstBeat: Long): Long {
         val sampleRate = SAMPLE_RATE
-        val sounds = ClickSounds(sampleRate)
         val minBuf = AudioTrack.getMinBufferSize(
             sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT
         )
@@ -69,7 +86,7 @@ class ClickEngine(
         val chunk = FloatArray(sampleRate / 100) // 10 ms
         var framesWritten = 0L
         var framesUntilBeat = 0.0
-        var beatIndex = 0L
+        var beatIndex = firstBeat
         var current: FloatArray? = null
         var pos = 0
 
@@ -100,7 +117,11 @@ class ClickEngine(
                         chunk[i] = 0f
                     }
                 }
-                track.write(chunk, 0, chunk.size, AudioTrack.WRITE_BLOCKING)
+                val written = track.write(chunk, 0, chunk.size, AudioTrack.WRITE_BLOCKING)
+                if (written < 0) {
+                    Log.w("ClickEngine", "AudioTrack write error $written")
+                    break
+                }
                 framesWritten += chunk.size
             }
         } finally {
@@ -108,9 +129,11 @@ class ClickEngine(
             track.flush()
             track.release()
         }
+        return beatIndex
     }
 
     companion object {
         const val SAMPLE_RATE = 48_000
+        private const val RETRY_MS = 200L
     }
 }

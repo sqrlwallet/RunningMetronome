@@ -6,6 +6,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.SystemClock
+import android.util.Log
 import com.kevan.runningmetronome.audio.ClickEngine
 import com.kevan.runningmetronome.audio.ClickSound
 import com.kevan.runningmetronome.audio.ClickSounds
@@ -56,7 +57,9 @@ object Metronome {
     private var stepBase = 0L
 
     fun elapsedMs(now: Long = SystemClock.elapsedRealtime()): Long =
-        accumulatedMs + if (_state.value == PlayState.PLAYING) now - resumedAt else 0L
+        // A caller's cached [now] can predate the latest resume; never count that as negative time.
+        accumulatedMs +
+            if (_state.value == PlayState.PLAYING) (now - resumedAt).coerceAtLeast(0L) else 0L
 
     val steps: Long get() = _beat.value?.let { it.index + 1 } ?: 0L
 
@@ -104,33 +107,40 @@ object Metronome {
     fun preview(sound: ClickSound, accent: Boolean = false) {
         val volume = _settings.value.volume
         Thread {
-            val pcm = ClickSounds(ClickEngine.SAMPLE_RATE).get(sound, accent)
-                .map { it * volume }.toFloatArray()
-            val track = AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build()
-                )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setSampleRate(ClickEngine.SAMPLE_RATE)
-                        .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                        .build()
-                )
-                .setBufferSizeInBytes(pcm.size * 4)
-                .setTransferMode(AudioTrack.MODE_STATIC)
-                .build()
-            try {
-                track.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING)
-                track.play()
-                Thread.sleep(pcm.size * 1000L / ClickEngine.SAMPLE_RATE + 100)
-            } finally {
-                track.release()
-            }
+            // A preview is optional: if the device can't give us another track, stay silent
+            // rather than let an exception on this thread crash the app (and a running session).
+            runCatching { playOnce(sound, accent, volume) }
+                .onFailure { Log.w("Metronome", "Preview failed", it) }
         }.start()
+    }
+
+    private fun playOnce(sound: ClickSound, accent: Boolean, volume: Float) {
+        val pcm = ClickSounds(ClickEngine.SAMPLE_RATE).get(sound, accent)
+            .map { it * volume }.toFloatArray()
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setSampleRate(ClickEngine.SAMPLE_RATE)
+                    .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+            )
+            .setBufferSizeInBytes(pcm.size * 4)
+            .setTransferMode(AudioTrack.MODE_STATIC)
+            .build()
+        try {
+            track.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING)
+            track.play()
+            Thread.sleep(pcm.size * 1000L / ClickEngine.SAMPLE_RATE + 100)
+        } finally {
+            track.release()
+        }
     }
 
     /** Called by [MetronomeService] once it is in the foreground. */
@@ -140,7 +150,6 @@ object Metronome {
             accumulatedMs = 0L
             stepBase = 0L
             _beat.value = null
-            HealthConnectSteps.onRunStarted()
         } else {
             stepBase = steps
         }
@@ -169,7 +178,6 @@ object Metronome {
         stepBase = 0L
         _beat.value = null
         _state.value = PlayState.STOPPED
-        HealthConnectSteps.onRunStopped()
     }
 
     private fun ClickEngine.apply(s: MetronomeSettings) {
